@@ -6,10 +6,12 @@ import { BrowserRouter } from 'react-router-dom'
 import AppErrorBoundary from './components/AppErrorBoundary'
 import { DocumentNavigationGuardProvider } from './features/document-editor/navigation/DocumentNavigationGuard'
 import AuthGate from './components/AuthGate'
+import { registerHomeShell } from './registerHomeShell'
 
 // Keep Excalidraw fonts same-origin and available offline. The editor itself
 // remains route-level lazy loaded.
 ;(window as any).EXCALIDRAW_ASSET_PATH = '/excalidraw-assets/'
+registerHomeShell()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

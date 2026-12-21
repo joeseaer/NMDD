@@ -1,48 +1,106 @@
 import { expect, test } from '@playwright/test';
 
-test('login gates private reads and the planner consumes its initial request once', async ({ page }) => {
+const day = (url: URL) => ({
+  lists: [{ id: 'inbox', name: '收集箱', is_default_inbox: true }],
+  tasks: [{ id: 'today', type: 'task', title: '当日待办', status: 'open', due_at: url.searchParams.get('startAt') }],
+  overdue: [],
+});
+const verified = { 'X-NMDD-Authenticated': '1' };
+
+test('the protected view replaces the session round trip and loads before the app starts', async ({ page }) => {
   const reads: string[] = [];
-  const errors: string[] = [];
-  page.on('pageerror', error => errors.push(error.message));
-  let plannerRequested = false;
-  let releasePlanner!: () => void;
-  const chunk = new Promise<void>(resolve => { releasePlanner = resolve; });
-  await page.route('**/Planner*', async route => {
-    plannerRequested = true;
-    await chunk;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/(?:assets\/index-[\w-]+\.js|src\/main\.tsx)(?:\?.*)?$/, async route => {
+    await gate;
     return route.continue();
   });
-  await page.route('**/api/**', async route => {
+  await page.route('**/api/**', route => {
     const url = new URL(route.request().url());
     reads.push(url.pathname);
-    if (url.pathname === '/api/auth/session') return route.fulfill({ status: 401, json: { authenticated: false } });
-    if (url.pathname === '/api/auth/login') return route.fulfill({ json: { authenticated: true } });
     if (url.pathname.startsWith('/api/planner/view/')) {
-      return route.fulfill({ json: {
-        lists: [{ id: 'inbox', name: '收集箱', is_default_inbox: true }],
-        tasks: [{ id: 'today', type: 'task', title: '当日待办', status: 'open', due_at: url.searchParams.get('startAt') }],
-        overdue: [],
-      } });
+      return route.fulfill({ headers: verified, json: day(url) });
     }
     return route.fulfill({ json: [] });
   });
-  const plannerReads = () => reads.filter(path => path.startsWith('/api/planner/view/')).length;
   try {
-    await page.goto('/planner');
-    await expect(page.getByRole('heading', { name: '身份验证' })).toBeVisible();
-    expect(reads).toEqual(['/api/auth/session']);
-    expect(plannerRequested).toBe(false);
-    await page.getByLabel('账号').fill('test');
-    await page.getByLabel('密码').fill('test');
-    await page.getByRole('button', { name: '登录' }).click();
-    await expect.poll(() => plannerRequested).toBe(true);
-    await expect.poll(plannerReads).toBe(1);
+    await page.goto('/', { waitUntil: 'commit' });
+    await expect.poll(() => reads).toEqual([expect.stringMatching(/^\/api\/planner\/view\//)]);
+    await expect(page.locator('#root')).toBeEmpty();
   } finally {
-    releasePlanner();
+    release();
   }
   await expect(page.locator('input[value="当日待办"]')).toBeVisible();
-  expect(plannerReads()).toBe(1);
-  expect(errors).toEqual([]);
+  await expect(page).toHaveURL(/\/planner$/);
+  expect(reads.filter(path => path.startsWith('/api/planner/view/'))).toHaveLength(1);
+  expect(reads).not.toContain('/api/auth/session');
+});
+
+test('an expired session never mounts the planner, and login starts a fresh read', async ({ page }) => {
+  const reads: string[] = [];
+  let signedIn = false;
+  await page.addInitScript(() => localStorage.setItem('sidebar_collapsed', 'false'));
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    reads.push(url.pathname);
+    if (url.pathname === '/api/auth/login') {
+      signedIn = true;
+      return route.fulfill({ json: { authenticated: true } });
+    }
+    if (!signedIn) return route.fulfill({ status: 401, json: { error: '请先登录' } });
+    if (url.pathname.startsWith('/api/planner/view/')) return route.fulfill({ headers: verified, json: day(url) });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/planner');
+  await expect(page.getByRole('heading', { name: '身份验证' })).toBeVisible();
+  expect(reads).toEqual([expect.stringMatching(/^\/api\/planner\/view\//)]);
+  await expect(page.locator('nav, main main')).toHaveCount(0);
+  await page.getByLabel('账号').fill('test');
+  await page.getByLabel('密码').fill('test');
+  await page.getByRole('button', { name: '登录' }).click();
+  await expect(page.locator('input[value="当日待办"]')).toBeVisible();
+  expect(reads.filter(path => path.startsWith('/api/planner/view/'))).toHaveLength(2);
+});
+
+for (const status of [200, 500]) {
+  test('unverified home response ' + status + ' requires a separate valid session', async ({ page }) => {
+    const reads: string[] = [];
+    await page.route('**/api/**', route => {
+      const url = new URL(route.request().url());
+      reads.push(url.pathname);
+      if (url.pathname === '/api/auth/session') return route.fulfill({ status: 401, json: { authenticated: false } });
+      return route.fulfill({ status, json: day(url) });
+    });
+    await page.goto('/planner');
+    await expect(page.getByRole('heading', { name: '身份验证' })).toBeVisible();
+    expect(reads).toEqual([expect.stringMatching(/^\/api\/planner\/view\//), '/api/auth/session']);
+    await expect(page.locator('nav, main main')).toHaveCount(0);
+  });
+}
+
+test('a slow database does not lock navigation and its eventual response is used once', async ({ page }) => {
+  const reads: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    reads.push(url.pathname);
+    if (url.pathname === '/api/auth/session') return route.fulfill({ json: { authenticated: true } });
+    if (url.pathname.startsWith('/api/planner/view/')) {
+      await gate;
+      return route.fulfill({ headers: verified, json: day(url) });
+    }
+    return route.fulfill({ json: [] });
+  });
+  try {
+    await page.goto('/');
+    await expect(page.getByRole('link', { name: '日程待办' })).toBeVisible();
+    expect(reads).toContain('/api/auth/session');
+  } finally {
+    release();
+  }
+  await expect(page.locator('input[value="当日待办"]')).toBeVisible();
+  expect(reads.filter(path => path.startsWith('/api/planner/view/'))).toHaveLength(1);
 });
 
 test('research documents open before optional people finish and survive a people lookup failure', async ({ page }) => {

@@ -1155,8 +1155,10 @@ async function routes(fastify, options) {
   fastify.get('/planner/birthdays/:userId', async (request) =>
     dbService.getPlannerBirthdays(request.params.userId));
 
-  // The first view resolves the inbox server-side. Subsequent views send its
-  // id directly and skip both the list lookup and any hidden overdue section.
+  // Keep only the last seen inbox ID, never task data or an auth decision.
+  // A hint lets us read tasks while rechecking the user's current lists.
+  const inboxHints = new Map();
+  const maxInboxHints = 128;
   fastify.get('/planner/view/:userId', {
     schema: {
       querystring: {
@@ -1171,20 +1173,33 @@ async function routes(fastify, options) {
       },
     },
   }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const { userId } = request.params;
     const { startAt, endAt, dueBefore, listId } = request.query;
     if (Date.parse(startAt) > Date.parse(endAt)) return reply.code(400).send({ error: 'Invalid date range' });
-    const lists = listId ? undefined : await plannerListsWithInbox(userId);
-    const filter = {
-      userId,
-      type: 'task',
-      checklist: true,
-      listId: listId || lists?.find((list) => list.is_default_inbox)?.id,
+    const readTasks = (id) => {
+      const filter = { userId, type: 'task', checklist: true, listId: id };
+      return Promise.all([
+        dbService.listPlannerItems({ ...filter, dueAfter: startAt, dueBefore: endAt }),
+        dueBefore ? dbService.listPlannerItems({ ...filter, status: 'open', dueBefore }) : [],
+      ]);
     };
-    const [tasks, overdue] = await Promise.all([
-      dbService.listPlannerItems({ ...filter, dueAfter: startAt, dueBefore: endAt }),
-      dueBefore ? dbService.listPlannerItems({ ...filter, status: 'open', dueBefore }) : [],
-    ]);
+
+    const hint = !listId && inboxHints.get(userId);
+    const pending = hint ? readTasks(hint) : null;
+    // Observe failures while the list read is pending. Await the original
+    // promise below so errors still propagate if the hint was correct.
+    void pending?.catch(() => {});
+    const lists = listId ? undefined : await plannerListsWithInbox(userId);
+    const activeId = listId || lists.find(list => list.is_default_inbox)?.id;
+    if (!listId) {
+      inboxHints.delete(userId);
+      if (activeId) inboxHints.set(userId, activeId);
+      if (inboxHints.size > maxInboxHints) inboxHints.delete(inboxHints.keys().next().value);
+    }
+    const [tasks, overdue] = await (pending && activeId === hint ? pending : readTasks(activeId));
+    // The /api onRequest hook has already checked this request's session.
+    reply.header('X-NMDD-Authenticated', '1');
     return { lists, tasks, overdue };
   });
 

@@ -1,9 +1,35 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+
+// Start the home request while the main module graph is still downloading.
+// Resolve the actual hashed filenames at build time, never on other routes.
+function homeStartup(): Plugin {
+  let home: string
+  let user: string
+  return {
+    name: 'nmdd-home-startup',
+    configResolved({ env }) {
+      home = env.VITE_DEFAULT_HOME || 'planner'
+      user = env.VITE_CURRENT_USER_ID?.trim() || 'user-1'
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, { bundle }) {
+        const planner = Object.values(bundle || {}).find(chunk =>
+          chunk.type === 'chunk' && chunk.facadeModuleId?.replaceAll('\\', '/').endsWith('/pages/Planner.tsx'))
+        const files = planner?.type === 'chunk'
+          ? [planner.fileName, ...planner.imports].filter(file => !html.includes(`"/${file}"`))
+          : []
+        const options = JSON.stringify({ plannerHome: home === 'planner', user, files })
+        return html.replace('/* home-config */ null', () => options.replaceAll('<', '\\u003c'))
+      },
+    },
+  }
+}
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), homeStartup()],
   build: {
     rolldownOptions: {
       output: {

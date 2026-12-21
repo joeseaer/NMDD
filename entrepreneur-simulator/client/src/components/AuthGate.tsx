@@ -54,13 +54,8 @@ export default function AuthGate({ children, session }: AuthGateProps) {
 
   if (authState === 'authenticated') return <>{children}</>;
 
-  if (authState === 'checking') {
-    return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-slate-950 text-slate-200">
-        <LoaderCircle className="h-7 w-7 animate-spin" aria-label="正在验证登录状态" />
-      </div>
-    );
-  }
+  // Keep the lightweight initial HTML visible until the first real screen.
+  if (authState === 'checking') return null;
 
   return (
     <main className="relative flex min-h-[100dvh] items-center justify-center overflow-hidden bg-slate-950 px-5 py-10">

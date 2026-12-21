@@ -5,9 +5,9 @@ const pendingReads = new Map<string, PendingRead>();
 // Hand off one authenticated startup request to its page, including when
 // the response arrives before the page chunk. Never reuse it on a return.
 let initialRead: { url: string; request: Promise<Response> } | undefined;
-export function startInitialRead(url: string) {
+export function startInitialRead(url: string, request?: Promise<Response>) {
   if (!url.startsWith('/api/') || initialRead?.url === url) return;
-  const entry = { url, request: globalThis.fetch(url) };
+  const entry = { url, request: request ?? globalThis.fetch(url) };
   initialRead = entry;
   const discard = () => { if (initialRead === entry) initialRead = undefined; };
   void entry.request.catch(discard);

@@ -3,40 +3,122 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="nmdd-home-shell" content="1" />
     <title>牛马大队无限公司</title>
     <script>
-      // Run the session check alongside the first JS and CSS downloads.
       (function () {
-        var controller = new AbortController();
-        var timer = setTimeout(function () { controller.abort(); }, 15000);
-        window.__NMDD_SESSION__ = fetch('/api/auth/session', {
-          credentials: 'same-origin', cache: 'no-store', signal: controller.signal
-        }).then(function (response) {
-          return response.ok;
-        }, function () {
-          return false;
-        }).finally(function () { clearTimeout(timer); });
+        const config = /* home-config */ null;
+        const path = location.pathname.toLowerCase().replace(/\/+$/, '');
+        const home = config && (path === '/planner' || (!path && config.plannerHome));
+        function request(url) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 15000);
+          return fetch(url, {
+            credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+            signal: controller.signal, priority: 'high'
+          }).finally(() => clearTimeout(timer));
+        }
+        function checkSession() {
+          return request('/api/auth/session').then(async response => {
+            return response.ok && (await response.json()).authenticated === true;
+          }).catch(() => false);
+        }
+        if (!home) {
+          window.__NMDD_SESSION__ = checkSession();
+          return;
+        }
+
+        // This endpoint runs the same session guard before it reads any data.
+        // Its successful response is handed to the calendar exactly once.
+        const day = new Date();
+        const startAt = new Date(day.setHours(0, 0, 0, 0)).toISOString();
+        const endAt = new Date(day.setHours(23, 59, 59, 999)).toISOString();
+        const url = '/api/planner/view/' + encodeURIComponent(config.user) + '?' +
+          new URLSearchParams({ startAt, endAt, dueBefore: startAt });
+        const view = request(url);
+        let reusable = true;
+        window.__NMDD_SESSION__ = new Promise(resolve => {
+          // Keep navigation available if the database is slow or a previous
+          // server release is still handling requests during a deployment.
+          let fallback;
+          const verify = () => fallback ||= checkSession().then(resolve);
+          const timer = setTimeout(verify, 1800);
+          view.then(response => {
+            clearTimeout(timer);
+            if (response.status === 401) return resolve(false);
+            const valid = response.status === 200 && response.headers.get('Content-Type')?.includes('application/json');
+            if (valid && response.headers.get('X-NMDD-Authenticated') === '1') {
+              return resolve(true);
+            }
+            reusable = valid || response.status === 404;
+            verify();
+          }, () => { clearTimeout(timer); reusable = false; verify(); });
+        }).then(authenticated => {
+          if (authenticated && reusable) window.__NMDD_PLANNER_READ__ = { url, request: view };
+          return authenticated;
+        });
+        // Only the public page code is preloaded. Never persist a task or a
+        // session decision between visits.
+        for (const file of config.files) {
+          const link = document.createElement('link');
+          link.rel = 'modulepreload';
+          link.crossOrigin = '';
+          link.href = '/' + file;
+          document.head.appendChild(link);
+        }
+        try {
+          if (localStorage.getItem('sidebar_collapsed') !== null) {
+            document.documentElement.dataset.opening = 'planner';
+          }
+        } catch {}
       })();
     </script>
+    <style>
+      body { margin: 0 }
+      #boot { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 16px;
+        background: #020617; color: #e2e8f0; font: 14px system-ui, sans-serif }
+      #root:not(:empty) + #boot, #boot-day { display: none }
+      #boot button { background: #2563eb; border: 0; border-radius: 8px; padding: 8px 16px; color: white; cursor: pointer }
+      [data-opening] #boot { background: #f9fafb; color: #64748b; place-content: start stretch;
+        justify-items: start; padding: clamp(8px, 3vw, 32px); box-sizing: border-box }
+      [data-opening] #boot-day { display: block; width: 100%; box-sizing: border-box; background: white;
+        border: 1px solid #e5e7eb; border-radius: 16px; padding: 18px 24px; color: #111827; font-size: 18px; font-weight: 700 }
+      #boot-day::after { content: ""; display: block; background: #f3f4f6; border-radius: 8px; width: 168px; height: 36px; margin-top: 32px }
+    </style>
   </head>
-  <body style="margin:0">
-    <div id="root">
-      <div id="boot" role="status" style="min-height:100vh;display:grid;place-content:center;justify-items:center;gap:16px;background:#020617;color:#e2e8f0;font:14px system-ui,sans-serif">
+  <body>
+    <div id="root"></div>
+    <div id="boot" role="status">
+        <div id="boot-day"></div>
         <span id="boot-status">正在加载…</span>
-        <button type="button" hidden style="background:#2563eb;border:0;border-radius:8px;padding:8px 16px;color:white;cursor:pointer">重新加载</button>
-      </div>
+        <button type="button" hidden>重新加载</button>
     </div>
     <script>
       (function () {
         var boot = document.getElementById('boot');
+        var root = document.getElementById('root');
+        if (document.documentElement.dataset.opening) {
+          var date = new Date();
+          document.getElementById('boot-day').textContent = date.getFullYear() + '/' +
+            String(date.getMonth() + 1).padStart(2, '0') + '/' + String(date.getDate()).padStart(2, '0') +
+            ' 周' + '日一二三四五六'[date.getDay()];
+        }
         var retry = boot.querySelector('button');
         retry.onclick = function () { location.reload(); };
         function showRetry(message) {
-          if (!boot.isConnected || !retry.hidden) return;
+          if (root.hasChildNodes() || !retry.hidden) return;
           boot.querySelector('#boot-status').textContent = message;
           retry.hidden = false;
         }
         window.addEventListener('error', function (event) {
+          // A cached navigation may reference a chunk retired by a release.
+          // Reload once from the network, before the user can enter anything.
+          if (!root.hasChildNodes() && event.target instanceof HTMLScriptElement &&
+              navigator.onLine && navigator.serviceWorker?.controller &&
+              performance.getEntriesByType('navigation')[0]?.type === 'navigate') {
+            location.reload();
+            return;
+          }
           if (event.target === window || event.target instanceof HTMLScriptElement) {
             showRetry('页面启动失败，请检查网络后重试。');
           }

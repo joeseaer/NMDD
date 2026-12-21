@@ -45,6 +45,7 @@ const server = await preview({
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('Content-Type', 'application/json');
         if (!authenticated) res.statusCode = 401;
+        else if (req.url.includes('/planner/view/')) res.setHeader('X-NMDD-Authenticated', '1');
         setTimeout(() => res.end(JSON.stringify(fixture(req.url))), 250);
       });
     },
@@ -59,7 +60,7 @@ async function measure(page, name) {
     if (request.url().startsWith(base + '/api/')) reads.push(request.url());
   };
   page.on('request', record);
-  await page.goto(base + pages[name], { waitUntil: 'commit' });
+  const navigation = await page.goto(base + pages[name], { waitUntil: 'commit' });
   // Measure usable content, excluding loading indicators and empty shells.
   await page.waitForFunction(name => {
     if (name === 'login') return document.querySelector('input[type=password]')?.offsetWidth;
@@ -83,7 +84,9 @@ async function measure(page, name) {
   page.off('request', record);
   return {
     ...timing,
+    shellFromWorker: navigation.fromServiceWorker(),
     sessionChecks: reads.filter(url => url.endsWith('/api/auth/session')).length,
+    viewReads: reads.filter(url => url.includes('/planner/view/')).length,
     apiReads: reads.length,
   };
 }
@@ -105,9 +108,15 @@ try {
       });
       for (const results of Object.values(samples)) {
         const sample = await measure(page, name);
-        assert.equal(sample.sessionChecks, 1, 'Each visit must check the current session once');
+        const home = name === 'login' || name === 'planner';
+        const combined = home && sample.viewReads === 1 && existsSync(resolve(outDir, 'home-shell-sw.js'));
+        assert.equal(sample.sessionChecks, combined ? 0 : 1, 'The authenticated view replaces the session request');
+        if (name === 'planner') assert.equal(sample.viewReads, 1, 'The initial planner must load once');
         if (!authenticated) assert.equal(sample.apiReads, 1, 'Login must not request private data');
         results.push(sample);
+        if (home && results === samples.cold && existsSync(resolve(outDir, 'home-shell-sw.js'))) {
+          await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+        }
         await page.goto('about:blank');
       }
       await page.close();

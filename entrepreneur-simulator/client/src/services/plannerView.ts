@@ -16,7 +16,11 @@ export function preloadTodayPlanner() {
   const date = new Date();
   const startAt = new Date(date.setHours(0, 0, 0, 0)).toISOString();
   const endAt = new Date(date.setHours(23, 59, 59, 999)).toISOString();
-  startInitialRead(viewUrl({ startAt, endAt, dueBefore: startAt }));
+  const url = viewUrl({ startAt, endAt, dueBefore: startAt });
+  const initial = window.__NMDD_PLANNER_READ__;
+  delete window.__NMDD_PLANNER_READ__;
+  // Midnight or a changed time zone can put the early read on a different day.
+  startInitialRead(url, initial?.url === url ? initial.request : undefined);
 }
 
 export async function getPlannerView(query: ViewQuery) {
