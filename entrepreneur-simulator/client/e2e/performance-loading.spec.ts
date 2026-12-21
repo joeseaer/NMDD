@@ -1,5 +1,50 @@
 import { expect, test } from '@playwright/test';
 
+test('login gates private reads and the planner consumes its initial request once', async ({ page }) => {
+  const reads: string[] = [];
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let plannerRequested = false;
+  let releasePlanner!: () => void;
+  const chunk = new Promise<void>(resolve => { releasePlanner = resolve; });
+  await page.route('**/Planner*', async route => {
+    plannerRequested = true;
+    await chunk;
+    return route.continue();
+  });
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    reads.push(url.pathname);
+    if (url.pathname === '/api/auth/session') return route.fulfill({ status: 401, json: { authenticated: false } });
+    if (url.pathname === '/api/auth/login') return route.fulfill({ json: { authenticated: true } });
+    if (url.pathname.startsWith('/api/planner/view/')) {
+      return route.fulfill({ json: {
+        lists: [{ id: 'inbox', name: '收集箱', is_default_inbox: true }],
+        tasks: [{ id: 'today', type: 'task', title: '当日待办', status: 'open', due_at: url.searchParams.get('startAt') }],
+        overdue: [],
+      } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  const plannerReads = () => reads.filter(path => path.startsWith('/api/planner/view/')).length;
+  try {
+    await page.goto('/planner');
+    await expect(page.getByRole('heading', { name: '身份验证' })).toBeVisible();
+    expect(reads).toEqual(['/api/auth/session']);
+    expect(plannerRequested).toBe(false);
+    await page.getByLabel('账号').fill('test');
+    await page.getByLabel('密码').fill('test');
+    await page.getByRole('button', { name: '登录' }).click();
+    await expect.poll(() => plannerRequested).toBe(true);
+    await expect.poll(plannerReads).toBe(1);
+  } finally {
+    releasePlanner();
+  }
+  await expect(page.locator('input[value="当日待办"]')).toBeVisible();
+  expect(plannerReads()).toBe(1);
+  expect(errors).toEqual([]);
+});
+
 test('research documents open before optional people finish and survive a people lookup failure', async ({ page }) => {
   const document = {
     id: 'performance-document', title: '性能验收文档', category: 'note',

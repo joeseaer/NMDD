@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDocumentTree,
   compareDocumentTreeItems,
+  createDocumentPathFormatter,
   getDocumentAncestors,
   getDocumentDescendantIds,
   includeMatchingPagesAndAncestors,
@@ -59,6 +60,21 @@ describe('document page tree', () => {
   it('keeps ancestor context around search matches', () => {
     const visible = includeMatchingPagesAndAncestors(pages, new Set(['grandchild']));
     expect(visible.map((page) => page.id)).toEqual(['root', 'child-a', 'grandchild']);
+  });
+
+  it('formats paths and walks overlapping search matches safely even in legacy cycles', () => {
+    const items = [
+      ...pages,
+      { id: 'cycle-a', title: 'A', parent_id: 'cycle-b' },
+      { id: 'cycle-b', title: 'B', parent_id: 'cycle-a' },
+      { id: 'orphan', title: '', parent_id: 'missing' },
+    ];
+    const format = createDocumentPathFormatter(items);
+    expect(format(items[4])).toBe('Root / Child A / Grandchild');
+    expect(format(items[5])).toBe('B / A');
+    expect(format(items[7])).toBe('未命名文档');
+    const results = includeMatchingPagesAndAncestors(items, new Set(['child-a', 'grandchild', 'cycle-b', 'missing']));
+    expect(results.map((page) => page.id)).toEqual(['root', 'child-a', 'grandchild', 'cycle-a', 'cycle-b']);
   });
 
   it('surfaces orphaned and cyclic legacy pages instead of hiding them', () => {

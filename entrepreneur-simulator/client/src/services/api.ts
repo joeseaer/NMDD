@@ -1,5 +1,5 @@
 import { CURRENT_USER_ID } from '../config/currentUser';
-import { apiFetch as fetch } from './apiFetch';
+import { apiFetch as fetch, startInitialRead } from './apiFetch';
 import { truncateGraphemes } from '../features/document-editor/text/graphemes';
 import {
     mindMapImageAssetUrl,
@@ -139,6 +139,20 @@ const uploadFileRequest = async (
     return response.json();
 };
 
+type DocumentFilters = { domain?: 'life' | 'research'; researchType?: 'document' | 'idea' | 'meeting' };
+
+function documentListUrl(userId: string, opts?: DocumentFilters) {
+    const params = new URLSearchParams();
+    if (opts?.domain) params.set('domain', opts.domain);
+    if (opts?.researchType) params.set('researchType', opts.researchType);
+    const query = params.toString();
+    return `${API_BASE_URL}/sop/${userId}${query ? `?${query}` : ''}`;
+}
+
+export function preloadDocumentList(domain: 'life' | 'research') {
+    startInitialRead(documentListUrl(CURRENT_USER_ID, { domain }));
+}
+
 export const api = {
     setResearchDocumentChatGPTAccess: async (id: string, enabled: boolean): Promise<{ id: string; chatgpt_access: boolean }> => {
         const response = await fetch(`${API_BASE_URL}/research/documents/${encodeURIComponent(id)}/chatgpt-access`, {
@@ -153,13 +167,9 @@ export const api = {
     // SOPs
     getSOPs: async (
         userId: string = CURRENT_USER_ID,
-        opts?: { domain?: 'life' | 'research'; researchType?: 'document' | 'idea' | 'meeting' }
+        opts?: DocumentFilters
     ) => {
-        const params = new URLSearchParams();
-        if (opts?.domain) params.set('domain', opts.domain);
-        if (opts?.researchType) params.set('researchType', opts.researchType);
-        const query = params.toString();
-        const response = await fetch(`${API_BASE_URL}/sop/${userId}${query ? `?${query}` : ''}`);
+        const response = await fetch(documentListUrl(userId, opts));
         if (!response.ok) throw new Error('Failed to fetch SOPs');
         return response.json();
     },
@@ -336,8 +346,8 @@ export const api = {
     },
 
     // People (for related selection)
-    getAllPeople: async (userId: string = CURRENT_USER_ID) => {
-        const response = await fetch(`${API_BASE_URL}/people/${userId}`);
+    getAllPeople: async (userId: string = CURRENT_USER_ID, view?: 'choices') => {
+        const response = await fetch(`${API_BASE_URL}/people/${userId}${view === 'choices' ? '?view=choices' : ''}`);
         if (!response.ok) throw new Error('Failed to fetch people');
         return response.json();
     },

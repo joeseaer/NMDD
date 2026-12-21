@@ -1,6 +1,7 @@
 import React, { forwardRef } from 'react';
 import { AlertCircle, Check, CloudOff, Loader2 } from 'lucide-react';
 import { clsx } from 'clsx';
+import '../../features/document-editor/styles/index.css';
 
 export type DocumentTheme = 'light' | 'dark' | 'system';
 export type DocumentMode = 'edit' | 'read';

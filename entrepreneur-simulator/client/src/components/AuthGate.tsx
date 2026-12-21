@@ -1,9 +1,15 @@
 import React, { FormEvent, useEffect, useState } from 'react';
 import { Brain, LoaderCircle, LockKeyhole } from 'lucide-react';
+import { prepareInitialPage } from '../routes/pageLoaders';
 
 type AuthState = 'checking' | 'anonymous' | 'authenticated';
 
-export default function AuthGate({ children }: { children: React.ReactNode }) {
+type AuthGateProps = {
+  children: React.ReactNode;
+  session: Promise<boolean>;
+};
+
+export default function AuthGate({ children, session }: AuthGateProps) {
   const [authState, setAuthState] = useState<AuthState>('checking');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -11,14 +17,14 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    const controller = new AbortController();
-    fetch('/api/auth/session', { credentials: 'same-origin', signal: controller.signal })
-      .then((response) => setAuthState(response.ok ? 'authenticated' : 'anonymous'))
-      .catch((cause) => {
-        if (cause?.name !== 'AbortError') setAuthState('anonymous');
-      });
-    return () => controller.abort();
-  }, []);
+    let active = true;
+    void session.then(authenticated => {
+      if (!active) return;
+      if (authenticated) prepareInitialPage(window.location.pathname);
+      setAuthState(authenticated ? 'authenticated' : 'anonymous');
+    });
+    return () => { active = false; };
+  }, [session]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -37,6 +43,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
         return;
       }
       setPassword('');
+      prepareInitialPage(window.location.pathname);
       setAuthState('authenticated');
     } catch {
       setError('无法连接服务器，请确认后端已启动');

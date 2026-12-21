@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   BrainCircuit,
@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, CURRENT_USER_ID } from '../services/api';
+import { getPlannerBirthdays, getPlannerView } from '../services/plannerView';
 
 type PlannerList = { id: string; name: string; is_default_inbox?: boolean };
 type PersonLite = { id: string; name?: string; birthday?: string | null };
@@ -106,9 +107,9 @@ const taskDueIso = (dateKey: string, orderIndex: number) => {
 };
 
 const taskSortValue = (task: PlannerTask) => {
-  const dueTime = task.due_at ? new Date(task.due_at).getTime() : 0;
-  const createdTime = task.created_at ? new Date(task.created_at).getTime() : 0;
-  return Number.isFinite(dueTime) ? dueTime : createdTime;
+  const dueTime = task.due_at ? Date.parse(task.due_at) : 0;
+  if (Number.isFinite(dueTime)) return dueTime;
+  return task.created_at ? Date.parse(task.created_at) : 0;
 };
 
 const sortTasks = (items: PlannerTask[]) => {
@@ -289,7 +290,7 @@ function DateNav({
   );
 }
 
-function TaskRow({
+const TaskRow = memo(function TaskRow({
   task,
   onToggle,
   onUpdateTitle,
@@ -360,7 +361,7 @@ function TaskRow({
       </button>
     </div>
   );
-}
+});
 
 function DayChecklist({
   date,
@@ -478,7 +479,7 @@ function DayChecklist({
   );
 }
 
-function LegacySection({
+const LegacySection = memo(function LegacySection({
   tasksByDate,
   onToggle,
   onUpdateTitle,
@@ -534,7 +535,7 @@ function LegacySection({
       </div>
     </section>
   );
-}
+});
 
 function AssistantPanel({
   peopleLoading,
@@ -654,7 +655,8 @@ export default function Planner() {
   const [focusDay, setFocusDay] = useState(() => startOfDay(new Date()));
   const [rangeTasks, setRangeTasks] = useState<PlannerTask[]>([]);
   const [pastOpenTasks, setPastOpenTasks] = useState<PlannerTask[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importText, setImportText] = useState('');
@@ -670,15 +672,10 @@ export default function Planner() {
   const todayKey = toDateKey(today);
   const focusDayKey = toDateKey(focusDay);
 
-  const loadLists = async () => {
-    const result = await api.getPlannerLists(userId);
-    setLists(Array.isArray(result) ? result : []);
-  };
-
   const loadPeople = async () => {
     setPeopleLoading(true);
     try {
-      const result = await api.getAllPeople(userId);
+      const result = await getPlannerBirthdays();
       setPeople(Array.isArray(result) ? result : []);
     } catch {
       setPeople([]);
@@ -699,45 +696,39 @@ export default function Planner() {
     }
   };
 
-  const loadTasks = async () => {
+  useEffect(() => {
+    let stale = false;
     setLoading(true);
-    try {
-      const range = getViewRange(focusDay, viewMode);
-      const todayStart = startOfDay(new Date()).toISOString();
-      const [rangeResult, overdueResult] = await Promise.all([
-        api.getPlannerCalendarItems(userId, {
-          startAt: range.start.toISOString(),
-          endAt: range.end.toISOString(),
-          listId: activeListId || undefined,
-        }),
-        api.getPlannerItems(userId, {
-          view: 'overdue',
-          listId: activeListId || undefined,
-          dueBefore: todayStart,
-        }),
-      ]);
-
-      setRangeTasks((Array.isArray(rangeResult) ? rangeResult : []).filter((item: PlannerTask) => item.type === 'task'));
-      setPastOpenTasks((Array.isArray(overdueResult) ? overdueResult : []).filter((item: PlannerTask) => item.type === 'task'));
+    const range = getViewRange(focusDay, viewMode);
+    const startAt = range.start.toISOString();
+    getPlannerView({
+      startAt,
+      endAt: range.end.toISOString(),
+      listId: activeListId || undefined,
+      dueBefore: viewMode === 'day' && focusDayKey === todayKey ? startAt : undefined,
+    }).then((view) => {
+      if (stale) return;
+      if (Array.isArray(view.lists)) setLists(view.lists);
+      setRangeTasks(view.tasks);
+      setPastOpenTasks(view.overdue);
       setError(null);
-    } catch (err: any) {
+    }).catch((err) => {
+      if (stale) return;
       setRangeTasks([]);
       setPastOpenTasks([]);
       setError(err?.message ? String(err.message) : '待办加载失败');
-    } finally {
-      setLoading(false);
-    }
-  };
+    }).finally(() => {
+      if (!stale) setLoading(false);
+    });
+    return () => { stale = true; };
+    // The server already used the inbox when it returned the list options.
+    // Only a user selection should trigger a second read.
+  }, [selectedListId, focusDayKey, viewMode, revision]);
 
   useEffect(() => {
-    loadLists();
     loadPeople();
     loadSecretary();
   }, []);
-
-  useEffect(() => {
-    loadTasks();
-  }, [activeListId, focusDayKey, viewMode]);
 
   const tasksByDate = useMemo(() => {
     const map: Record<string, PlannerTask[]> = {};
@@ -781,9 +772,8 @@ export default function Planner() {
     return items.sort((a, b) => a.days - b.days);
   }, [people]);
 
-  const reloadAfterWrite = async () => {
-    await loadTasks();
-  };
+  // A delayed save should refresh the currently visible list and date.
+  const reloadAfterWrite = useCallback(() => setRevision((value) => value + 1), []);
 
   const createTask = async (dateKey: string, title: string, status: TaskStatus = 'open') => {
     const clean = title.trim();
@@ -799,7 +789,7 @@ export default function Planner() {
         priority: 'medium',
         list_id: activeListId || null,
       });
-      await reloadAfterWrite();
+      reloadAfterWrite();
     } finally {
       setSaving(false);
     }
@@ -829,41 +819,41 @@ export default function Planner() {
       }
       setImportText('');
       setImportOpen(false);
-      await reloadAfterWrite();
+      reloadAfterWrite();
     } finally {
       setSaving(false);
     }
   };
 
-  const toggleTask = async (task: PlannerTask) => {
+  const toggleTask = useCallback(async (task: PlannerTask) => {
     const nextStatus = task.status === 'done' ? 'open' : 'done';
     setRangeTasks((items) => items.map((item) => (item.id === task.id ? { ...item, status: nextStatus } : item)));
     setPastOpenTasks((items) => items.filter((item) => item.id !== task.id));
     await api.updatePlannerItem(task.id, userId, { status: nextStatus });
-    await reloadAfterWrite();
-  };
+    reloadAfterWrite();
+  }, [userId, reloadAfterWrite]);
 
-  const updateTaskTitle = async (task: PlannerTask, title: string) => {
+  const updateTaskTitle = useCallback(async (task: PlannerTask, title: string) => {
     const clean = title.trim();
     if (!clean) return;
     setRangeTasks((items) => items.map((item) => (item.id === task.id ? { ...item, title: clean } : item)));
     setPastOpenTasks((items) => items.map((item) => (item.id === task.id ? { ...item, title: clean } : item)));
     await api.updatePlannerItem(task.id, userId, { title: clean });
-    await loadTasks();
-  };
+    reloadAfterWrite();
+  }, [userId, reloadAfterWrite]);
 
-  const deleteTask = async (task: PlannerTask) => {
+  const deleteTask = useCallback(async (task: PlannerTask) => {
     setRangeTasks((items) => items.filter((item) => item.id !== task.id));
     setPastOpenTasks((items) => items.filter((item) => item.id !== task.id));
     await api.deletePlannerItem(task.id, userId);
-    await reloadAfterWrite();
-  };
+    reloadAfterWrite();
+  }, [userId, reloadAfterWrite]);
 
-  const moveTaskToToday = async (task: PlannerTask) => {
-    const existingCount = (tasksByDate[todayKey] || []).length;
-    await api.updatePlannerItem(task.id, userId, { due_at: taskDueIso(todayKey, existingCount), status: 'open' });
-    await reloadAfterWrite();
-  };
+  const todayCount = tasksByDate[todayKey]?.length || 0;
+  const moveTaskToToday = useCallback(async (task: PlannerTask) => {
+    await api.updatePlannerItem(task.id, userId, { due_at: taskDueIso(todayKey, todayCount), status: 'open' });
+    reloadAfterWrite();
+  }, [userId, todayKey, todayCount, reloadAfterWrite]);
 
   const weekDays = useMemo(() => {
     const start = getWeekStart(focusDay);
@@ -980,7 +970,11 @@ export default function Planner() {
               <div className="relative">
                 <select
                   value={selectedListId}
-                  onChange={(event) => setSelectedListId(event.target.value)}
+                  onChange={(event) => {
+                    setSelectedListId(event.target.value);
+                    setRangeTasks([]);
+                    setPastOpenTasks([]);
+                  }}
                   className="h-9 appearance-none rounded-lg border border-gray-200 bg-white py-1 pl-3 pr-9 text-sm outline-none focus:ring-2 focus:ring-primary/20"
                 >
                   <option value="">当前清单：{inboxId ? '收集箱' : '全部'}</option>

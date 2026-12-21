@@ -1107,8 +1107,8 @@ async function routes(fastify, options) {
   // People Profile Management
   fastify.get('/people/:userId', async (request, reply) => {
     const { userId } = request.params;
-    const profiles = await dbService.getPeopleProfiles(userId);
-    return profiles;
+    if (request.query?.view === 'choices') return dbService.getPeopleChoices(userId);
+    return dbService.getPeopleProfiles(userId);
   });
 
   fastify.post('/people/create', async (request, reply) => {
@@ -1145,12 +1145,52 @@ async function routes(fastify, options) {
     }
   });
 
+  const plannerListsWithInbox = async (userId) => {
+    const lists = await dbService.getPlannerLists(userId);
+    if (lists.some((list) => list.is_default_inbox)) return lists;
+    await dbService.ensurePlannerInbox(userId);
+    return dbService.getPlannerLists(userId);
+  };
+
+  fastify.get('/planner/birthdays/:userId', async (request) =>
+    dbService.getPlannerBirthdays(request.params.userId));
+
+  // The first view resolves the inbox server-side. Subsequent views send its
+  // id directly and skip both the list lookup and any hidden overdue section.
+  fastify.get('/planner/view/:userId', {
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['startAt', 'endAt'],
+        properties: {
+          startAt: { type: 'string', format: 'date-time' },
+          endAt: { type: 'string', format: 'date-time' },
+          dueBefore: { type: 'string', format: 'date-time' },
+          listId: { type: 'string', minLength: 1 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const { userId } = request.params;
+    const { startAt, endAt, dueBefore, listId } = request.query;
+    if (Date.parse(startAt) > Date.parse(endAt)) return reply.code(400).send({ error: 'Invalid date range' });
+    const lists = listId ? undefined : await plannerListsWithInbox(userId);
+    const filter = {
+      userId,
+      type: 'task',
+      checklist: true,
+      listId: listId || lists?.find((list) => list.is_default_inbox)?.id,
+    };
+    const [tasks, overdue] = await Promise.all([
+      dbService.listPlannerItems({ ...filter, dueAfter: startAt, dueBefore: endAt }),
+      dueBefore ? dbService.listPlannerItems({ ...filter, status: 'open', dueBefore }) : [],
+    ]);
+    return { lists, tasks, overdue };
+  });
+
   fastify.get('/planner/lists/:userId', async (request, reply) => {
     try {
-      const { userId } = request.params;
-      await dbService.ensurePlannerInbox(userId);
-      const lists = await dbService.getPlannerLists(userId);
-      return lists;
+      return await plannerListsWithInbox(request.params.userId);
     } catch (err) {
       request.log.error(err);
       reply.code(500).send({ error: 'Failed to fetch planner lists', detail: err?.message });
@@ -1244,9 +1284,11 @@ async function routes(fastify, options) {
   fastify.post('/planner/items', async (request, reply) => {
     try {
       const { userId, item } = request.body || {};
-      const inbox = await dbService.ensurePlannerInbox(userId);
       const next = { ...(item || {}) };
-      if (!next.list_id && inbox?.id) next.list_id = inbox.id;
+      if (!next.list_id) {
+        const inbox = await dbService.ensurePlannerInbox(userId);
+        if (inbox?.id) next.list_id = inbox.id;
+      }
       const created = await dbService.createPlannerItem({ userId, item: next });
       return created;
     } catch (err) {

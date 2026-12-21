@@ -20,7 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import { api, CURRENT_USER_ID, type SOPContentRepairResult } from '../services/api';
-import { SmartDocumentEditor, type SmartDocumentPageLink, type SmartDocumentValue, type SmartDocumentValueGetter } from '../components/SmartDocumentEditor';
+import type { SmartDocumentPageLink, SmartDocumentValue, SmartDocumentValueGetter } from '../components/SmartDocumentEditor';
+import { LazyDocumentEditor, preloadDocumentEditor } from '../components/LazyDocumentEditor';
 import {
   normalizeDocumentRevision,
   restoreLocalDocumentDraft,
@@ -44,7 +45,7 @@ import { documentLinksToPage } from '../features/document-editor/pageLinks/pageL
 import { DocumentPageTree } from '../features/document-tree/DocumentPageTree';
 import {
   formatDocumentDate,
-  formatDocumentPath,
+  createDocumentPathFormatter,
   getDocumentAncestors,
   getDocumentChildren,
   getDocumentDescendantIds,
@@ -365,7 +366,7 @@ export default function ResearchWorkspace() {
     // Relation choices load in parallel, including on a manual retry, but
     // never hold up documents that have already arrived.
     const sequence = ++peopleLoadSequence.current;
-    void api.getAllPeople(CURRENT_USER_ID).then((rawPeople) => {
+    void api.getAllPeople(CURRENT_USER_ID, 'choices').then((rawPeople) => {
       if (peopleLoadSequence.current !== sequence) return;
       setPeople((Array.isArray(rawPeople) ? rawPeople : []).map((person: any) => ({
         id: String(person?.id || ''),
@@ -403,6 +404,7 @@ export default function ResearchWorkspace() {
   };
 
   useEffect(() => {
+    if (docParam) preloadDocumentEditor();
     fetchData();
     return () => { peopleLoadSequence.current += 1; };
   }, []);
@@ -919,6 +921,7 @@ function ResearchDetail({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [fullscreenEntryWidth, setFullscreenEntryWidth] = useState<number | null>(null);
+  const formatPath = useMemo(() => createDocumentPathFormatter(moveTargets), [moveTargets]);
   const workspaceShellRef = React.useRef<HTMLDivElement | null>(null);
   const exportValueRef = React.useRef<SmartDocumentValueGetter | null>(null);
   const {
@@ -1057,11 +1060,11 @@ function ResearchDetail({
           <DocumentTopbar
             leading={(
               <>
-                <button type="button" onClick={handleBackFromEditor} className="smart-document-icon-button lg:hidden" aria-label="返回科研记录列表">
+                <button type="button" onClick={handleBackFromEditor} className="smart-document-icon-button lg:!hidden" aria-label="返回科研记录列表">
                   <ArrowLeft aria-hidden="true" />
                 </button>
                 {libraryCollapsed ? (
-                  <button type="button" onClick={onOpenLibrary} className="smart-document-icon-button hidden lg:inline-flex" aria-label="打开科研文档列表" title="打开科研文档列表">
+                  <button type="button" onClick={onOpenLibrary} className="smart-document-icon-button !hidden lg:!inline-flex" aria-label="打开科研文档列表" title="打开科研文档列表">
                     <PanelLeftOpen aria-hidden="true" />
                   </button>
                 ) : null}
@@ -1204,7 +1207,7 @@ function ResearchDetail({
               >
                 <option value="">顶层页面</option>
                 {moveTargets.map((page) => (
-                  <option key={page.id} value={page.id}>{formatDocumentPath(moveTargets, page)}</option>
+                  <option key={page.id} value={page.id}>{formatPath(page)}</option>
                 ))}
               </select>
             </DocumentProperty>
@@ -1283,7 +1286,7 @@ function ResearchDetail({
           </DocumentProperties>
         )}
       >
-        <SmartDocumentEditor
+        <LazyDocumentEditor
           key={item.id}
           content={item.content || ''}
           contentJson={item.content_json || null}

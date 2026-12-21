@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import '../features/document-editor/styles/index.css';
 import { 
   Bold, Italic, Type, Strikethrough, Quote, ListOrdered, List, CheckSquare, 
   Code, PanelLeft, Columns, Table as TableIcon, Image as ImageIcon, X, Network,

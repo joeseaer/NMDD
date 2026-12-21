@@ -6,7 +6,7 @@ import FloatingAssistant from './components/FloatingAssistant'
 import { CURRENT_USER_ID } from './config/currentUser'
 import { GuardedLink } from './features/document-editor/navigation/DocumentNavigationGuard'
 import { WhiteboardPickerHost } from './features/whiteboard/embed/WhiteboardPickerHost'
-import { pageLoaders, preloadPage } from './routes/pageLoaders'
+import { defaultHome, pageLoaders, preloadPage } from './routes/pageLoaders'
 import { useIntentPreload } from './routes/useIntentPreload'
 
 // Load only the current page so editors, charts, and their dependencies do
@@ -85,7 +85,6 @@ function App() {
     }
   }, []);
 
-  const defaultHome = (import.meta as any).env?.VITE_DEFAULT_HOME || 'planner';
   const isRelationshipRoute = location.pathname.startsWith('/relationships') || location.pathname === '/personality';
   const isWhiteboardEditorRoute = /^\/whiteboards\/[^/]+$/.test(location.pathname);
   const isFullBleedRoute = isRelationshipRoute || isWhiteboardEditorRoute;

@@ -1750,11 +1750,46 @@ const deletePlannerItem = async ({ id, userId }) => {
   return id;
 };
 
-const listPlannerItems = async ({ userId, type, status, listId, startAt, endAt, dueBefore, dueAfter }) => {
+// PostgREST may cap a response below our requested page size. Use the
+// filtered total and actual returned length, with a stable order across pages.
+const readPeoplePages = async (buildQuery, limit = Infinity) => {
+  const people = [];
+  while (people.length < limit) {
+    const size = Math.min(1000, limit - people.length);
+    const { data, count, error } = await buildQuery()
+      .order('updated_at', { ascending: false })
+      .order('id')
+      .range(people.length, people.length + size - 1);
+    if (error) throw error;
+    if (!data?.length) break;
+    people.push(...data);
+    if (Number.isFinite(count) ? people.length >= count : data.length < size) break;
+  }
+  return people;
+};
+
+const getPlannerBirthdays = async (userId) => {
+  if (!supabase || !userId) return [];
+  return readPeoplePages(() => supabase
+    .from('people_profiles')
+    .select('id,name,birthday', { count: 'exact' })
+    .eq('user_id', userId)
+    .not('birthday', 'is', null));
+};
+
+const getPeopleChoices = async (userId) => {
+  if (!supabase || !userId) return [];
+  return readPeoplePages(() => supabase
+    .from('people_profiles')
+    .select('id,name,identity', { count: 'exact' })
+    .eq('user_id', userId));
+};
+
+const listPlannerItems = async ({ userId, type, status, listId, startAt, endAt, dueBefore, dueAfter, checklist = false }) => {
   if (!supabase || !userId) return [];
   let q = supabase
     .from('planner_items')
-    .select('*')
+    .select(checklist ? 'id,type,title,due_at,status,list_id,created_at' : '*')
     .eq('user_id', userId);
   if (type) q = q.eq('type', type);
   if (status) q = q.eq('status', status);
@@ -1780,50 +1815,78 @@ const listPlannerItems = async ({ userId, type, status, listId, startAt, endAt, 
   return data || [];
 };
 
-const getPeopleProfiles = async (userId) => {
+// Older installations may have both tables without a discoverable FK.
+// Keep IN filters small and exclude already resolved people on each pass
+// so even a single person's history longer than the row cap is safe.
+const readLegacyPeople = async (userId, limit) => {
+  const people = await readPeoplePages(() => supabase
+    .from('people_profiles')
+    .select('*', { count: 'exact' })
+    .eq('user_id', userId), limit);
+  for (let i = 0; i < people.length; i += 100) {
+    const missing = new Map(people.slice(i, i + 100).map(person => [person.id, person]));
+    while (missing.size) {
+      const { data, error } = await supabase.from('interaction_logs')
+        .select('person_id,event_context,event_date')
+        .in('person_id', [...missing.keys()])
+        .order('event_date', { ascending: false });
+      if (error || !data?.length) break;
+      const before = missing.size;
+      for (const log of data) {
+        const person = missing.get(log.person_id);
+        if (!person) continue;
+        person.interaction_logs = [log];
+        missing.delete(log.person_id);
+      }
+      if (before === missing.size) break;
+    }
+  }
+  return people;
+};
+
+const getPeopleProfiles = async (userId, { forSecretary = false } = {}) => {
   if (!supabase) return [];
 
-  const { data, error } = await supabase
-    .from('people_profiles')
-    .select('*')
-    .eq('user_id', userId)
-    .order('updated_at', { ascending: false });
-
-  if (error) {
+  // The embedded limit applies per person, so a prolific contact cannot
+  // consume the row budget for another person's most recent interaction.
+  const fields = forSecretary ? 'id,name,identity,relationship_strength,private_info' : '*';
+  const limit = forSecretary ? 30 : Infinity;
+  let people;
+  try {
+    people = await readPeoplePages(() => supabase
+      .from('people_profiles')
+      .select(`${fields},interaction_logs(event_context,event_date)`, { count: 'exact' })
+      .eq('user_id', userId)
+      .order('event_date', { ascending: false, referencedTable: 'interaction_logs' })
+      .limit(1, { referencedTable: 'interaction_logs' }), limit)
+      .catch(error => {
+        if (['PGRST200', 'PGRST201'].includes(error.code) || errorMentionsColumn(error, 'private_info')) {
+          return readLegacyPeople(userId, limit);
+        }
+        throw error;
+      });
+  } catch (error) {
     console.error('getPeopleProfiles error', error);
     return [];
   }
 
-  // Enrich with last interaction log summary
-  const enrichedData = await Promise.all(data.map(async (person) => {
-      // In a real optimized scenario, we would use a join or a view
-      // For now, doing N+1 query is acceptable for MVP with small data
-      const { data: logs } = await supabase
-          .from('interaction_logs')
-          .select('event_context, event_date')
-          .eq('person_id', person.id)
-          .order('event_date', { ascending: false })
-          .limit(1);
-      
-      let aiFollowUpSuggestion = person.ai_followup_suggestion || null;
-      if (!aiFollowUpSuggestion && person.private_info) {
-        try {
-          const info = typeof person.private_info === 'string' ? JSON.parse(person.private_info) : person.private_info;
-          if (info && typeof info === 'object' && info.ai_followup_suggestion) {
-            aiFollowUpSuggestion = info.ai_followup_suggestion;
-          }
-        } catch {}
-      }
-
-      return {
-          ...person,
-          ai_followup_suggestion: aiFollowUpSuggestion,
-          last_interaction: logs && logs.length > 0 ? logs[0].event_context : null,
-          last_interaction_date: logs && logs.length > 0 ? logs[0].event_date : null
-      };
-  }));
-
-  return enrichedData;
+  return people.map(({ interaction_logs: logs, ...person }) => {
+    let aiFollowUpSuggestion = person.ai_followup_suggestion || null;
+    if (!forSecretary && !aiFollowUpSuggestion && person.private_info) {
+      try {
+        const info = typeof person.private_info === 'string' ? JSON.parse(person.private_info) : person.private_info;
+        if (info && typeof info === 'object' && info.ai_followup_suggestion) {
+          aiFollowUpSuggestion = info.ai_followup_suggestion;
+        }
+      } catch {}
+    }
+    return {
+      ...person,
+      ai_followup_suggestion: aiFollowUpSuggestion,
+      last_interaction: logs?.[0]?.event_context ?? null,
+      last_interaction_date: logs?.[0]?.event_date ?? null,
+    };
+  });
 };
 
 // --- Interaction Logs ---
@@ -2341,10 +2404,10 @@ const __setSupabaseClientForTests = (client) => {
 
 module.exports = { 
   initDB, saveScene, getRecentScenes, saveSOP, repairSOPContent, getSOPs, updateSOPLocation, updateSOPMeta, promoteSOPToLife, deleteSOP, deleteSOPsByTitle,
-  savePersonProfile, updatePersonPrivateInfo, updatePersonTriggersPleasers, updatePersonReactionLibrary, updatePersonAIFollowUp, deletePersonProfile, getPeopleProfiles, saveInteractionLog, getInteractionLogs, updateInteractionLog, deleteInteractionLog,
+  savePersonProfile, updatePersonPrivateInfo, updatePersonTriggersPleasers, updatePersonReactionLibrary, updatePersonAIFollowUp, deletePersonProfile, getPeopleProfiles, getPeopleChoices, saveInteractionLog, getInteractionLogs, updateInteractionLog, deleteInteractionLog,
   saveReviewSession, getReviewSessions, getReviewSession, getUserStats,
   getPlannerLists, ensurePlannerInbox, createPlannerList, updatePlannerList, deletePlannerList,
-  createPlannerItem, updatePlannerItem, deletePlannerItem, listPlannerItems,
+  createPlannerItem, updatePlannerItem, deletePlannerItem, listPlannerItems, getPlannerBirthdays,
   saveNPCRelation, getNPCRelations, updateNPCRelation, getAllUserData, uploadFile,
   putMindMapImage, getMindMapImage,
   unpackSmartDocumentContent,

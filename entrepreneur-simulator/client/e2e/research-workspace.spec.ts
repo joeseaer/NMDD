@@ -43,6 +43,7 @@ test('research documents switch immediately while the previous document saves in
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
 
+    if (pathname === '/api/auth/session') return route.fulfill({ json: { authenticated: true } });
     if (request.method() === 'GET' && pathname === '/api/sop/user-1') {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(documents) });
       return;
@@ -99,7 +100,7 @@ test('research documents switch immediately while the previous document saves in
   }
 
   await titleInput.fill('文档 A（等待保存）');
-  await page.getByText('文档 B', { exact: true }).click();
+  await page.getByRole('button', { name: '文档 B', exact: true }).click();
 
   await expect(page).toHaveURL(/doc=research-b/, { timeout: 1_500 });
   await expect(titleInput).toHaveValue('文档 B', { timeout: 1_500 });
@@ -146,6 +147,7 @@ test('fullscreen preserves document geometry, closes its menu, and keeps tables 
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/auth/session') return route.fulfill({ json: { authenticated: true } });
     if (request.method() === 'GET' && pathname === '/api/sop/user-1') {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([researchDocument]) });
       return;

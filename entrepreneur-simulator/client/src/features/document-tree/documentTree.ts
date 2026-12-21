@@ -83,8 +83,7 @@ export const buildDocumentTree = <T extends DocumentTreeItem>(items: T[]): Docum
   return tree;
 };
 
-export const getDocumentAncestors = <T extends DocumentTreeItem>(items: T[], pageId: string): T[] => {
-  const itemsById = new Map(items.map((item) => [item.id, item]));
+const findAncestors = <T extends DocumentTreeItem>(itemsById: ReadonlyMap<string, T>, pageId: string): T[] => {
   const ancestors: T[] = [];
   const visited = new Set([pageId]);
   let cursor = itemsById.get(pageId);
@@ -93,12 +92,16 @@ export const getDocumentAncestors = <T extends DocumentTreeItem>(items: T[], pag
     if (visited.has(cursor.parent_id)) break;
     const parent = itemsById.get(cursor.parent_id);
     if (!parent) break;
-    ancestors.unshift(parent);
+    ancestors.push(parent);
     visited.add(parent.id);
     cursor = parent;
   }
-  return ancestors;
+  return ancestors.reverse();
 };
+
+export const getDocumentAncestors = <T extends DocumentTreeItem>(items: T[], pageId: string): T[] => (
+  findAncestors(new Map(items.map((item) => [item.id, item])), pageId)
+);
 
 export const getDocumentChildren = <T extends DocumentTreeItem>(items: T[], pageId: string): T[] => (
   items.filter((item) => item.parent_id === pageId).sort(compareDocumentTreeItems)
@@ -129,15 +132,22 @@ export const includeMatchingPagesAndAncestors = <T extends DocumentTreeItem>(
   matchingIds: ReadonlySet<string>,
 ): T[] => {
   const included = new Set<string>();
+  const itemsById = new Map(items.map((item) => [item.id, item]));
   matchingIds.forEach((id) => {
-    included.add(id);
-    getDocumentAncestors(items, id).forEach((ancestor) => included.add(ancestor.id));
+    let cursor = itemsById.get(id);
+    while (cursor && !included.has(cursor.id)) {
+      included.add(cursor.id);
+      cursor = cursor.parent_id ? itemsById.get(cursor.parent_id) : undefined;
+    }
   });
   return items.filter((item) => included.has(item.id));
 };
 
-export const formatDocumentPath = <T extends DocumentTreeItem>(items: T[], page: T) => (
-  [...getDocumentAncestors(items, page.id), page]
+// The parent selector renders every candidate. Build its lookup once per
+// list, instead of reconstructing the full map for every option.
+export const createDocumentPathFormatter = <T extends DocumentTreeItem>(items: T[]) => {
+  const itemsById = new Map(items.map((item) => [item.id, item]));
+  return (page: T) => [...findAncestors(itemsById, page.id), page]
     .map((item) => item.title || '未命名文档')
-    .join(' / ')
-);
+    .join(' / ');
+};

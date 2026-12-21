@@ -35,14 +35,9 @@ const valueToText = (value) => {
   return '';
 };
 
-const splitGraphemes = (value) => {
-  const text = String(value || '');
-  if (typeof Intl?.Segmenter === 'function') {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-    return Array.from(segmenter.segment(text), (entry) => entry.segment);
-  }
-  return Array.from(text);
-};
+const segmenter = typeof Intl?.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
 
 const compactText = (value, maxLength = MAX_SNIPPET_LENGTH) => {
   const text = valueToText(value)
@@ -50,10 +45,16 @@ const compactText = (value, maxLength = MAX_SNIPPET_LENGTH) => {
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (!maxLength) return text;
-  const graphemes = splitGraphemes(text);
-  if (graphemes.length <= maxLength) return text;
-  return `${graphemes.slice(0, maxLength - 1).join('').trim()}...`;
+  // UTF-16 length bounds the grapheme count. Most document blocks fit, so
+  // only segment possible overflows, and stop as soon as one is confirmed.
+  if (!maxLength || text.length <= maxLength) return text;
+  let count = 0;
+  let end = 0;
+  for (const part of segmenter ? segmenter.segment(text) : text) {
+    if (++count > maxLength) return `${text.slice(0, end).trim()}...`;
+    if (count < maxLength) end += (part.segment ?? part).length;
+  }
+  return text;
 };
 
 const getNodeText = (node) => {

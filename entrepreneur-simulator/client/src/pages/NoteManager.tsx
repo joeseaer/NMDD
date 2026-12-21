@@ -5,7 +5,8 @@ import {
   ArrowLeft, ChevronRight, Link2, ListTree, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen
 } from 'lucide-react';
 import { api, CURRENT_USER_ID, type SOPContentRepairResult } from '../services/api';
-import { SmartDocumentEditor, type SmartDocumentPageLink, type SmartDocumentValue, type SmartDocumentValueGetter } from '../components/SmartDocumentEditor';
+import type { SmartDocumentPageLink, SmartDocumentValue, SmartDocumentValueGetter } from '../components/SmartDocumentEditor';
+import { LazyDocumentEditor, preloadDocumentEditor } from '../components/LazyDocumentEditor';
 import { useSearchParams } from 'react-router-dom';
 import {
   normalizeDocumentRevision,
@@ -30,7 +31,7 @@ import { documentLinksToPage } from '../features/document-editor/pageLinks/pageL
 import { DocumentPageTree } from '../features/document-tree/DocumentPageTree';
 import {
   formatDocumentDate,
-  formatDocumentPath,
+  createDocumentPathFormatter,
   getDocumentAncestors,
   getDocumentChildren,
   getDocumentDescendantIds,
@@ -251,6 +252,7 @@ export default function NoteManager() {
   };
 
   useEffect(() => {
+    if (docParam) preloadDocumentEditor();
     fetchData();
   }, []);
 
@@ -752,6 +754,7 @@ function NoteDetailView({
 }) {
   const [showMenu, setShowMenu] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
+  const formatPath = useMemo(() => createDocumentPathFormatter(moveTargets), [moveTargets]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const exportValueRef = React.useRef<SmartDocumentValueGetter | null>(null);
@@ -841,11 +844,11 @@ function NoteDetailView({
           <DocumentTopbar
             leading={(
               <>
-                <button type="button" onClick={handleBackFromEditor} className="smart-document-icon-button lg:hidden" aria-label="返回文档列表">
+                <button type="button" onClick={handleBackFromEditor} className="smart-document-icon-button lg:!hidden" aria-label="返回文档列表">
                   <ArrowLeft aria-hidden="true" />
                 </button>
                 {libraryCollapsed ? (
-                  <button type="button" onClick={onOpenLibrary} className="smart-document-icon-button hidden lg:inline-flex" aria-label="打开文档列表" title="打开文档列表">
+                  <button type="button" onClick={onOpenLibrary} className="smart-document-icon-button !hidden lg:!inline-flex" aria-label="打开文档列表" title="打开文档列表">
                     <PanelLeftOpen aria-hidden="true" />
                   </button>
                 ) : null}
@@ -1030,7 +1033,7 @@ function NoteDetailView({
               >
                 <option value="">顶层页面</option>
                 {moveTargets.map((page) => (
-                  <option key={page.id} value={page.id}>{formatDocumentPath(moveTargets, page)}</option>
+                  <option key={page.id} value={page.id}>{formatPath(page)}</option>
                 ))}
               </select>
             </DocumentProperty>
@@ -1068,7 +1071,7 @@ function NoteDetailView({
           </DocumentProperties>
         )}
       >
-        <SmartDocumentEditor
+        <LazyDocumentEditor
           key={note.id}
           content={note.content || ''}
           contentJson={note.content_json || null}

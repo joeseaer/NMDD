@@ -12,6 +12,14 @@ test('document context does not truncate text that only exceeds the UTF-16 code-
   assert.equal(compactText(emojiText, 160), emojiText);
 });
 
+test('short and oversized snippets preserve grapheme boundaries at the exact threshold', () => {
+  const prefix = 'a\u0301👩‍🔬中';
+  assert.equal(compactText(prefix, 3), prefix);
+  assert.equal(compactText(prefix + '段'.repeat(10000), 3), 'a\u0301👩‍🔬...');
+  assert.equal(compactText(prefix, 1), '...');
+  assert.equal(compactText('  甲\t 乙\n\n\n丙  ', 30), '甲 乙\n\n丙');
+});
+
 test('AI document context keeps inline equations and text carrying basic marks', () => {
   const blocks = collectJsonBlocks({
     id: 'doc-1',

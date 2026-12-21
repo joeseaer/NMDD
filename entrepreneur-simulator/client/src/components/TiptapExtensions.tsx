@@ -10,7 +10,7 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Fragment } from '@tiptap/pm/model';
 import tippy from 'tippy.js';
-import { useState, useEffect, useMemo, useRef, forwardRef, useImperativeHandle, type ReactNode } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useRef, forwardRef, useImperativeHandle, type ReactNode } from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { 
@@ -20,7 +20,6 @@ import {
   Paperclip, Video, Music, FileText, Sigma, RefreshCw, CalendarDays, X, ExternalLink, Copy, Unlink,
   Database, Plus, Trash2, Table as TableIcon, Palette
 } from 'lucide-react';
-import { MindMapComponent } from './MindMapExtension';
 import { createMindMapBlockDocument } from '../features/mindmap/domain/createDocument';
 import { isMindMapV2Enabled } from '../features/mindmap/featureFlags';
 import { createMindMapStaticSvgPreview } from '../features/mindmap/export/staticSvg';
@@ -283,6 +282,21 @@ export const Column = Node.create({
 
 // --- Mind Map Extension ---
 
+// The schema and static export must work immediately. Only an actual map
+// needs the interactive canvas. Keep a valid Tiptap node while it loads.
+const MindMapCanvas = lazy(async () => {
+  try {
+    return { default: (await import('./MindMapExtension')).MindMapComponent };
+  } catch {
+    // Leave the rest of the document editable if this chunk is unavailable.
+    return { default: () => (
+      <NodeViewWrapper contentEditable={false} role="alert">
+        思维导图加载失败。请保存文档后刷新页面。
+      </NodeViewWrapper>
+    ) };
+  }
+});
+
 export const MindMap = Node.create({
   name: 'mindMap',
   group: 'block',
@@ -332,7 +346,15 @@ export const MindMap = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(MindMapComponent, {
+    return ReactNodeViewRenderer((props) => (
+      <Suspense fallback={(
+        <NodeViewWrapper contentEditable={false} role="status" className="my-6 grid h-[clamp(440px,52vh,560px)] place-items-center rounded-2xl border text-sm text-gray-500">
+          正在加载思维导图…
+        </NodeViewWrapper>
+      )}>
+        <MindMapCanvas {...props} />
+      </Suspense>
+    ), {
       // A clipboard image is otherwise consumed by the surrounding ProseMirror
       // editor before the interactive canvas receives its paste handler.
       stopEvent: ({ event }) => event.type === 'paste',

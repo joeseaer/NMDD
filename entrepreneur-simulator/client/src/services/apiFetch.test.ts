@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiFetch } from './apiFetch';
+import { apiFetch, startInitialRead } from './apiFetch';
 
 const deferred = () => {
   let resolve!: (response: Response) => void;
@@ -10,6 +10,38 @@ const deferred = () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('simultaneous API reads', () => {
+  it('hands a completed startup response to its exact page once, never to other credentials', async () => {
+    let requestCount = 0;
+    const fetch = vi.fn(async () => Response.json(++requestCount));
+    vi.stubGlobal('fetch', fetch);
+    const url = '/api/sop/user?domain=life';
+    startInitialRead(url);
+    startInitialRead(url);
+    await Promise.resolve();
+    expect(await (await apiFetch('/api/sop/user?domain=research')).json()).toBe(2);
+    expect(await (await apiFetch(url, { credentials: 'omit' })).json()).toBe(3);
+    expect(await (await apiFetch(url)).json()).toBe(1);
+    expect(await (await apiFetch(url)).json()).toBe(4);
+  });
+
+  it('drops unconsumed startup data after a write or a delayed mount', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async () => Response.json({}));
+      vi.stubGlobal('fetch', fetch);
+      startInitialRead('/api/tasks');
+      await apiFetch('/api/tasks', { method: 'POST' });
+      await apiFetch('/api/tasks');
+      expect(fetch).toHaveBeenCalledTimes(3);
+      startInitialRead('/api/tasks');
+      await vi.advanceTimersByTimeAsync(5001);
+      await apiFetch('/api/tasks');
+      expect(fetch).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shares a network request while each reader can consume its own body', async () => {
     const response = deferred();
     const fetch = vi.fn(() => response.promise);

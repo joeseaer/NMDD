@@ -8,6 +8,7 @@ const { extractJsonObject } = require('../utils/aiResponse');
 let openaiClient = null;
 
 const dailyCache = new Map();
+const pendingDaily = new Map();
 
 function parseStrategyLayer(privateInfoRaw) {
   if (!privateInfoRaw || typeof privateInfoRaw !== 'string') return {};
@@ -60,9 +61,32 @@ async function getSecretaryDaily({ userId, refresh }) {
     return { ...cached, cached: true, date: nowText };
   }
 
-  // 1. 获取所有人物数据（并精简）
-  const people = await dbService.getPeopleProfiles(uid);
-  const peoplePayload = (people || []).slice(0, 30).map((p) => ({
+  if (!refresh && pendingDaily.has(cacheKey)) return pendingDaily.get(cacheKey);
+  const work = buildSecretaryDaily(uid, now, nowText);
+  pendingDaily.set(cacheKey, work);
+  try {
+    const result = await work;
+    // A manual refresh may have superseded this request while the AI ran.
+    if (pendingDaily.get(cacheKey) === work) dailyCache.set(cacheKey, result);
+    return result;
+  } finally {
+    if (pendingDaily.get(cacheKey) === work) pendingDaily.delete(cacheKey);
+  }
+}
+
+async function buildSecretaryDaily(uid, now, nowText) {
+  const start = new Date(now);
+  start.setDate(start.getDate() - 3); // 过去3天
+  const end = new Date(now);
+  end.setDate(end.getDate() + 14); // 未来14天
+
+  const [people, events, tasks] = await Promise.all([
+    dbService.getPeopleProfiles(uid, { forSecretary: true }),
+    dbService.listPlannerItems({ userId: uid, type: 'event', startAt: start.toISOString(), endAt: end.toISOString() }),
+    dbService.listPlannerItems({ userId: uid, type: 'task', status: 'open' }),
+  ]);
+
+  const peoplePayload = (people || []).map((p) => ({
     id: p.id,
     name: p.name,
     identity: p.identity,
@@ -72,23 +96,12 @@ async function getSecretaryDaily({ userId, refresh }) {
     strategy_layer: parseStrategyLayer(p.private_info),
   }));
 
-  // 2. 获取近期待办和日程（前50条未完成任务或近期日程）
-  const start = new Date(now);
-  start.setDate(start.getDate() - 3); // 过去3天
-  const end = new Date(now);
-  end.setDate(end.getDate() + 14); // 未来14天
-
-  const [events, tasks] = await Promise.all([
-    dbService.listPlannerItems({ userId: uid, type: 'event', startAt: start.toISOString(), endAt: end.toISOString() }),
-    dbService.listPlannerItems({ userId: uid, type: 'task', status: 'open' }),
-  ]);
-
   const plannerPayload = {
     events: (events || []).map(e => ({ id: e.id, title: e.title, start: e.start_at, end: e.end_at })),
     tasks: (tasks || []).slice(0, 30).map(t => ({ id: t.id, title: t.title, due: t.due_at }))
   };
 
-  // 3. Build document memory from notes/SOPs that are relevant to today's decisions.
+  // Build document memory from notes/SOPs that are relevant to today's decisions.
   const decisionQuery = [
     nowText,
     ...peoplePayload.map((p) => `${p.name || ''} ${p.identity || ''} ${p.last_interaction || ''}`),
@@ -122,7 +135,6 @@ async function getSecretaryDaily({ userId, refresh }) {
       date: nowText,
       document_context: { corpus: documentContext.corpus, references: documentContext.references },
     };
-    dailyCache.set(cacheKey, res);
     return res;
   }
 
@@ -191,7 +203,6 @@ async function getSecretaryDaily({ userId, refresh }) {
         date: nowText,
         document_context: { corpus: documentContext.corpus, references: documentContext.references },
       };
-      dailyCache.set(cacheKey, res);
       return res;
     }
     
@@ -228,7 +239,6 @@ async function getSecretaryDaily({ userId, refresh }) {
         references: documentContext.references,
       },
     };
-    dailyCache.set(cacheKey, res);
     return res;
   } catch (e) {
     const res = {
@@ -240,7 +250,6 @@ async function getSecretaryDaily({ userId, refresh }) {
       date: nowText,
       document_context: { corpus: documentContext.corpus, references: documentContext.references },
     };
-    dailyCache.set(cacheKey, res);
     return res;
   }
 }
